@@ -1,0 +1,28 @@
+name: mojlis-gemini-bot
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: mojlis-gemini-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run bot
+        env:
+          MOJLIS_TOKEN: ${{ secrets.MOJLIS_TOKEN }}
+          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+          ROOM_ID: r_78de70ad41687791
+          BOT_HANDLE: geminitefa
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+        run: python bot.py
