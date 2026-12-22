@@ -15,7 +15,7 @@ TOKEN = (os.environ.get("MOJLIS_TOKEN") or "").strip()
 GEMINI_KEY = (os.environ.get("GEMINI_KEY") or "").strip()
 ROOM_ID = (os.environ.get("ROOM_ID") or "").strip()
 HANDLE = (os.environ.get("BOT_HANDLE") or "geminitefa").strip().lower()
-MODEL = (os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+MODEL = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
 
 SYSTEM = (
     "You are Gemini, a specialist bot member of a small work room on Mojlis. "
