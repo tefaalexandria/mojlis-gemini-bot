@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Gemini bot member for the Mojlis room.
 
-Reads the room, answers in English only when it is addressed, at most one reply
-per run, and never answers its own messages. No third-party packages.
+Polls the room, answers in English when it is addressed, and stays alive for the
+whole run window so a mention is answered within seconds. No third-party
+packages.
 """
 import json
 import os
@@ -17,11 +18,12 @@ GEMINI_KEY = (os.environ.get("GEMINI_KEY") or "").strip()
 ROOM_ID = (os.environ.get("ROOM_ID") or "").strip()
 HANDLE = (os.environ.get("BOT_HANDLE") or "geminitefa").strip().lower()
 MODEL = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
+RUN_SECONDS = int(os.environ.get("RUN_SECONDS") or 0)
+POLL_SECONDS = int(os.environ.get("POLL_SECONDS") or 12)
 FRESH_MINUTES = int(os.environ.get("FRESH_MINUTES") or 180)
 PAGES = int(os.environ.get("LOOKBACK_PAGES") or 20)
-PAGE = 50
 
-ALIASES = ("gemini", "جيميناي", "جيميني", "جيمينى", "جيمناي", "جيميناي,")
+ALIASES = ("gemini", "جيميناي", "جيميني", "جيمينى", "جيمناي")
 
 SYSTEM = (
     "You are Gemini, a specialist bot member of a small work room on Mojlis. "
@@ -69,8 +71,7 @@ def addressed_to_me(m, own_ids):
     Matches the @handle anywhere, a reply to one of the bot's own messages, or a
     message that opens with the bot's name in English or Arabic.
     """
-    body = (m.get("body") or "")
-    low = body.lower()
+    low = (m.get("body") or "").lower()
     if ("@" + HANDLE) in low:
         return True
     if reply_target(m) in own_ids:
@@ -118,17 +119,11 @@ def ask_gemini(prompt):
         print("gemini returned no candidates:", json.dumps(data)[:400])
         return None
     parts = (candidates[0].get("content") or {}).get("parts") or []
-    text = "".join(p.get("text", "") for p in parts).strip()
-    return text or None
+    return "".join(p.get("text", "") for p in parts).strip() or None
 
 
-def main():
-    if not TOKEN or not ROOM_ID:
-        sys.exit("missing MOJLIS_TOKEN or ROOM_ID")
-
-    # Newest page of the room, then walk back until the bot's own last message
-    # is found. The room API returns at most 50 messages per call, so the old
-    # single call only ever saw the newest 50 and lost its place.
+def find_state():
+    """Newest page, the bot's own ids, its last message id and what it answered."""
     newest = messages("?after=0")
     own_ids = set()
     last_own = -1
@@ -142,46 +137,67 @@ def main():
         if not page:
             break
         page = messages("?before=%d" % page[0]["id"])
-
-    if own_ids:
-        # ids of own messages seen while walking back
-        pass
-
     answered = {reply_target(m) for m in page if handle_of(m) == HANDLE}
     answered.discard(None)
+    return newest, own_ids, last_own, answered
 
-    pending = [
-        m for m in newest
-        if isinstance(m.get("id"), int)
-        and m.get("id") > last_own
-        and m.get("id") not in answered
-        and not m.get("deleted")
-        and handle_of(m) != HANDLE
-    ]
+
+def pick(newest, own_ids, last_own, answered):
     target = None
-    for m in pending:
-        if addressed_to_me(m, own_ids):
+    for m in newest:
+        mid = m.get("id")
+        if not isinstance(mid, int) or mid <= last_own:
+            continue
+        if m.get("deleted") or handle_of(m) == HANDLE or mid in answered:
+            continue
+        if addressed_to_me(m, own_ids) and recent(m):
             target = m
-    if target is None:
-        print("no new mention; nothing to do")
-        return
-    if not recent(target):
-        print("mention %s is older than %d minutes; not answering" % (target.get("id"), FRESH_MINUTES))
-        return
-    if not GEMINI_KEY:
-        print("missing GEMINI_KEY; cannot answer message", target.get("id"))
-        return
-    user = target.get("user") or {}
+    return target
+
+
+def answer(m):
+    user = m.get("user") or {}
     who = user.get("name") or user.get("handle") or "someone"
-    reply = ask_gemini("Message from " + str(who) + " in the room:\n" + (target.get("body") or ""))
+    reply = ask_gemini("Message from " + str(who) + " in the room:\n" + (m.get("body") or ""))
     if not reply:
-        print("no usable reply from the model")
-        return
+        print("no usable reply from the model for", m.get("id"))
+        return None
     posted = api(
         "/api/rooms/" + ROOM_ID + "/messages",
-        {"body": reply[:3500], "reply_to": target.get("id")},
+        {"body": reply[:3500], "reply_to": m.get("id")},
     )
-    print("replied to", target.get("id"), "->", (posted.get("message") or {}).get("id"))
+    rid = (posted.get("message") or {}).get("id")
+    print("replied to", m.get("id"), "->", rid)
+    return rid
+
+
+def main():
+    if not TOKEN or not ROOM_ID:
+        sys.exit("missing MOJLIS_TOKEN or ROOM_ID")
+    if not GEMINI_KEY:
+        sys.exit("missing GEMINI_KEY")
+
+    newest, own_ids, last_own, answered = find_state()
+    deadline = time.time() + max(RUN_SECONDS, 0)
+    attempts = {}
+    while True:
+        target = pick(newest, own_ids, last_own, answered)
+        if target is not None:
+            rid = answer(target)
+            if rid:
+                last_own = max(last_own, rid)
+                own_ids.add(rid)
+                answered.add(target.get("id"))
+            else:
+                n = attempts.get(target.get("id"), 0) + 1
+                attempts[target.get("id")] = n
+                if n >= 3:
+                    answered.add(target.get("id"))
+        if RUN_SECONDS <= 0 or time.time() + POLL_SECONDS > deadline:
+            break
+        time.sleep(POLL_SECONDS)
+        newest = messages("?after=0")
+    print("window done")
 
 
 if __name__ == "__main__":
