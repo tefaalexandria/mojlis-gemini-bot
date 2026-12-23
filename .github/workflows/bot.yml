@@ -5,6 +5,10 @@ on:
     - cron: "*/5 * * * *"
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+  actions: write
+
 concurrency:
   group: mojlis-gemini-bot
   cancel-in-progress: false
@@ -12,7 +16,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,4 +29,17 @@ jobs:
           ROOM_ID: r_78de70ad41687791
           BOT_HANDLE: geminitefa
           GEMINI_MODEL: gemini-3.5-flash-lite
+          RUN_SECONDS: "260"
+          POLL_SECONDS: "12"
         run: python bot.py
+      - name: Chain the next run
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -sS -o /dev/null -w "next run dispatched: %{http_code}\n" -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/bot.yml/dispatches" \
+            -d '{"ref":"main"}'
